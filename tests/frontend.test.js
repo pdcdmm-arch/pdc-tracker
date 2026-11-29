@@ -1,0 +1,33 @@
+/* فحوص الواجهة: صحة الكود، وتطابق حقول النماذج مع أعمدة الخادم. التشغيل: node tests/frontend.test.js */
+const fs = require('fs'), path = require('path'), vm = require('vm');
+let pass = 0, fail = 0;
+const ok = (c, m) => { if (c) pass++; else { fail++; console.log('✗ ' + m); } };
+const rd = p => fs.readFileSync(path.join(__dirname, '..', p), 'utf8');
+
+const app = rd('docs/app.js'), html = rd('docs/index.html'), cfg = rd('docs/config.js'), gs = rd('apps-script/Code.gs');
+try { new vm.Script(app); ok(true); } catch (e) { ok(false, 'app.js: ' + e.message); }
+try { new vm.Script(cfg); ok(true); } catch (e) { ok(false, 'config.js: ' + e.message); }
+ok(/https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec/.test(cfg), 'رابط الخادم في config.js');
+ok(!/PASTE-DEPLOYMENT-ID/.test(cfg), 'config.js ليس فيه الرابط المؤقت');
+ok(/CHANGE-ME-2026/.test(gs), 'الرمز السري الحقيقي غير موجود في المستودع');
+
+const ctx = {}; vm.createContext(ctx);
+vm.runInContext(gs.match(/const SHEETS = \{[\s\S]*?\n\};/)[0].replace('const SHEETS', 'this.SHEETS'), ctx);
+const blocks = { Violations: app.split('Violations: {')[1].split('Assignments: {')[0],
+                 Assignments: app.split('Assignments: {')[1].split('Schedule: {')[0],
+                 Schedule: app.split('Schedule: {')[1].split('/* ---------- الدخول')[0] };
+for (const [name, src] of Object.entries(blocks)) {
+  const keys = [...src.matchAll(/\{ k:'(\w+)'/g), ...src.matchAll(/\['(\w+)','/g)].map(m => m[1]);
+  ok(keys.length > 5, name + ': حقول');
+  keys.forEach(k => ok(ctx.SHEETS[name].includes(k), `${name}.${k} موجود في أعمدة الخادم`));
+}
+['login', 'loginForm', 'app', 'tabs', 'view', 'dlg', 'dlgForm', 'toast', 'whoName', 'btnPin', 'btnLogout', 'loginErr']
+  .forEach(id => ok(html.includes(`id="${id}"`), 'عنصر #' + id));
+ok(html.indexOf('config.js') < html.indexOf('app.js'), 'config.js يُحمَّل قبل app.js');
+ok(/dir="rtl"/.test(html) && /lang="ar"/.test(html), 'الصفحة عربية من اليمين');
+['bootstrap', 'save', 'delete', 'respond', 'saveUser', 'saveLists', 'changePin', 'logout', 'login']
+  .forEach(a => ok(app.includes(`'${a}'`) && gs.includes(`'${a}'`), 'الإجراء ' + a + ' في الطرفين'));
+ok(/esc\(/.test(app) && !/innerHTML\s*=\s*[^`'"]*\+\s*(?:r|x|v)\./.test(app), 'تهريب القيم قبل العرض');
+
+console.log(`\nالواجهة: ${pass} نجح، ${fail} فشل`);
+process.exit(fail ? 1 : 0);
