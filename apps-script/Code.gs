@@ -14,6 +14,20 @@ const ADMIN_USER = 'admin';
 const ADMIN_PIN  = 'CHANGE-ME-2026';   // غيّره قبل تشغيل setup()
 const SESSION_HOURS = 6;
 
+/* ===================== النشر التلقائي للخادم =====================
+ * الخادم يحدّث نفسه من النسخة المختبرة التي ينشرها GitHub بعد نجاح الاختبارات فقط.
+ * لا مفاتيح سرية: يستخدم صلاحية حساب المالك نفسه.
+ */
+const UPDATE_BASE = 'https://pdcdmm-arch.github.io/pdc-tracker/server/';
+const WEBAPP_DEPLOYMENT_ID = 'AKfycbwU7SQmd0M9WPVl1NL-KKrpNVNLlGmWU_PkS37l2JELx-TDYLbdlZEMwNCSOn3a4oQC';
+const UPDATE_EVERY_MINUTES = 10;
+
+/* تحديثات البيانات القائمة: كل بند يُنفَّذ مرة واحدة فقط بعد أول نشر يتضمنه، ولا يتكرر.
+ * أضف بنداً جديداً في آخر القائمة برقم أكبر، ولا تعدّل بنداً نُفّذ سابقاً.
+ * مثال: { id: 1, desc: 'وصف التصحيح', run: () => { ... } }
+ */
+const MIGRATIONS = [];
+
 /* ===================== تعريف الجداول ===================== */
 const SHEETS = {
   Violations: ['id','date','party_type','party_name','consultant','contractor','office','wo_number',
@@ -380,6 +394,79 @@ function dailyOverdueDigest() {
   if (!owners.length) return;
   const lines = overdue.map(v => '- ' + v.id + ' | ' + v.party_name + ' | ' + v.wo_number + ' | ' + v.type + ' | المهلة ' + fmtDate_(v.due_date));
   MailApp.sendEmail({ to: owners.join(','), subject: 'مخالفات متأخرة: ' + overdue.length, body: lines.join('\n') });
+}
+
+/* ===================== التحديث الذاتي =====================
+ * installUpdater: يُشغَّل مرة واحدة يدوياً من المحرر. ينشئ مشغّلاً كل 10 دقائق ويحدّث فوراً.
+ * autoUpdate: يقارن رقم النسخة المنشورة بعد الاختبارات بالنسخة الحالية، ويحدّث إن اختلفت.
+ */
+function installUpdater() {
+  ScriptApp.getProjectTriggers().filter(t => t.getHandlerFunction() === 'autoUpdate').forEach(t => ScriptApp.deleteTrigger(t));
+  ScriptApp.newTrigger('autoUpdate').timeBased().everyMinutes(UPDATE_EVERY_MINUTES).create();
+  return autoUpdate();
+}
+
+function autoUpdate() {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(5000)) return 'تحديث آخر جارٍ';
+  try {
+    runMigrations_();
+    const props = PropertiesService.getScriptProperties();
+    const get = f => {
+      const r = UrlFetchApp.fetch(UPDATE_BASE + f + '?t=' + Date.now(), { muteHttpExceptions: true });
+      if (r.getResponseCode() !== 200) throw new Error('تعذّر جلب ' + f + ' (' + r.getResponseCode() + ')');
+      return r.getContentText();
+    };
+    const ver = JSON.parse(get('version.json'));
+    if (!ver.sha) throw new Error('ملف النسخة غير صالح');
+    if (props.getProperty('deployed_sha') === ver.sha) return 'الخادم محدّث: ' + ver.sha.slice(0, 7);
+    const code = get('Code.gs'), manifest = get('appsscript.json');
+    // فحص أخير قبل الاستبدال: لا يُنشر ملف ناقص أو تالف
+    if (code.indexOf('function doPost') < 0 || code.indexOf('function autoUpdate') < 0) throw new Error('ملف الخادم ناقص، أُلغي التحديث');
+    JSON.parse(manifest);
+    const api = 'https://script.googleapis.com/v1/projects/' + ScriptApp.getScriptId();
+    const call = (method, path, body) => {
+      const r = UrlFetchApp.fetch(api + path, { method, contentType: 'application/json', muteHttpExceptions: true,
+        headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() }, payload: body ? JSON.stringify(body) : undefined });
+      if (r.getResponseCode() >= 300) throw new Error(method + ' ' + path + ': ' + r.getResponseCode() + ' ' + r.getContentText().slice(0, 300));
+      return JSON.parse(r.getContentText() || '{}');
+    };
+    const label = 'نسخة ' + (ver.run || '') + ' – ' + ver.sha.slice(0, 7) + ' – ' + String(ver.message || '').slice(0, 60);
+    call('put', '/content', { files: [
+      { name: 'Code', type: 'SERVER_JS', source: code },
+      { name: 'appsscript', type: 'JSON', source: manifest }
+    ] });
+    const v = call('post', '/versions', { description: label });
+    call('put', '/deployments/' + WEBAPP_DEPLOYMENT_ID, { deploymentConfig: {
+      versionNumber: v.versionNumber, manifestFileName: 'appsscript', description: label } });
+    props.setProperty('deployed_sha', ver.sha);
+    log_('system', 'auto_update', 'Code', ver.sha.slice(0, 7), label);
+    notifyOwners_('تم تحديث الخادم – ' + label,
+      'نُشر إصدار جديد للخادم بعد نجاح الاختبارات.\n\n' + label + '\nرقم الإصدار في Google: ' + v.versionNumber +
+      '\n\nالتغيير: ' + (ver.message || '') + '\nالسجل الكامل: https://github.com/pdcdmm-arch/pdc-tracker/commits/main');
+    return 'تم التحديث إلى ' + label;
+  } catch (e) {
+    log_('system', 'auto_update_error', 'Code', '', String(e && e.message || e).slice(0, 500));
+    throw e;
+  } finally { lock.releaseLock(); }
+}
+
+/* تنفيذ تحديثات البيانات مرة واحدة فقط لكل بند */
+function runMigrations_() {
+  const props = PropertiesService.getScriptProperties();
+  const done = Number(props.getProperty('migration_done') || 0);
+  MIGRATIONS.filter(m => m.id > done).sort((a, b) => a.id - b.id).forEach(m => {
+    m.run();
+    props.setProperty('migration_done', String(m.id));
+    log_('system', 'migration', '', String(m.id), m.desc || '');
+  });
+}
+
+function notifyOwners_(subject, body) {
+  try {
+    const to = readAll_('Users').filter(u => u.role === 'owner' && u.email && truthy_(u.active)).map(u => u.email);
+    if (to.length) MailApp.sendEmail({ to: to.join(','), subject, body });
+  } catch (e) { log_('system', 'mail_error', '', '', String(e)); }
 }
 
 /* ===================== أدوات مساعدة ===================== */
