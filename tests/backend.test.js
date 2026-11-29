@@ -1,83 +1,9 @@
 /* اختبار الخادم على Google Sheet محاكى. التشغيل: node tests/backend.test.js */
-const fs = require('fs'), path = require('path'), vm = require('vm'), crypto = require('crypto');
+const fs = require('fs'), path = require('path');
+const { makeEnv } = require('./harness');
 
 let pass = 0, fail = 0;
 const ok = (c, m) => { if (c) pass++; else { fail++; console.log('✗ ' + m); } };
-
-function makeEnv(pin, opts = {}) {
-  // محاكاة: الخلية التي ليست نصاً عادياً تحوّل التاريخ/الوقت كما يفعل Google Sheets
-  const sheets = {};
-  const mkSheet = name => {
-    const s = { name, rows: [], fmt: {}, maxRows: 1000,
-      getLastRow() { let n = this.rows.length; while (n && this.rows[n-1].every(v => v === '')) n--; return n; },
-      getMaxRows() { return this.maxRows; },
-      insertRowsAfter(_, n) { this.maxRows += n; },
-      appendRow(r) { this.rows[this.getLastRow()] = r.map(conv(this, this.getLastRow())); },
-      setFrozenRows() {}, setRightToLeft() {},
-      deleteRow(i) { this.rows.splice(i - 1, 1); },
-      getDataRange() { return this.getRange(1, 1, Math.max(this.getLastRow(), 1), Math.max(...this.rows.map(r => r.length), 1)); },
-      getRange(r, c, nr = 1, nc = 1) {
-        const sh = this;
-        return {
-          setFontWeight() { return this; }, setBackground() { return this; },
-          setNumberFormat(f) { for (let i = 0; i < nr; i++) for (let j = 0; j < nc; j++) sh.fmt[(r+i)+':'+(c+j)] = f; return this; },
-          setValues(vals) { vals.forEach((row, i) => { sh.rows[r-1+i] = sh.rows[r-1+i] || [];
-            row.forEach((v, j) => sh.rows[r-1+i][c-1+j] = conv(sh, r-1+i, c-1+j)(v)); }); return this; },
-          setValue(v) { return this.setValues([[v]]); },
-          getValues() { const o = []; for (let i = 0; i < nr; i++) { const row = []; for (let j = 0; j < nc; j++)
-            row.push((sh.rows[r-1+i] || [])[c-1+j] ?? ''); o.push(row); } return o; },
-          clearContent() { for (let i = 0; i < nr; i++) for (let j = 0; j < nc; j++) if (sh.rows[r-1+i]) sh.rows[r-1+i][c-1+j] = ''; return this; }
-        };
-      } };
-    return s;
-  };
-  function conv(sh, ri, ci) {
-    return (v, j) => {
-      const col = ci ?? j;
-      if (sh.fmt[(ri+1)+':'+(col+1)] === '@') return v;
-      if (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}/.test(v)) return new Date(v + (v.length === 10 ? 'T00:00:00Z' : ''));
-      if (typeof v === 'string' && /^\d{2}:\d{2}$/.test(v)) return new Date('1899-12-30T' + v + ':00Z');
-      if (typeof v === 'string' && /^\d+$/.test(v)) return Number(v);
-      return v;
-    };
-  }
-  const ss = { getSheetByName: n => sheets[n] || null, insertSheet: n => (sheets[n] = mkSheet(n)),
-    getSheets: () => Object.values(sheets), deleteSheet: s => delete sheets[s.name], setSpreadsheetTimeZone() {} };
-  const cache = {}; const props = {}; const mails = []; const calls = []; const remote = {}; const triggers = [];
-  const fmt = (d, tz, p) => { const x = new Date(d.getTime() + 3 * 3600e3).toISOString();
-    return p.replace('yyyy', x.slice(0,4)).replace('yy', x.slice(2,4)).replace('MM', x.slice(5,7)).replace('dd', x.slice(8,10))
-            .replace('HH', x.slice(11,13)).replace('mm', x.slice(14,16)); };
-  const ctx = {
-    SpreadsheetApp: { getActive: () => ss },
-    CacheService: { getScriptCache: () => ({ get: k => cache[k] ?? null, put: (k, v) => cache[k] = v, remove: k => delete cache[k] }) },
-    PropertiesService: { getScriptProperties: () => ({ getProperty: k => props[k] ?? null, setProperty: (k, v) => props[k] = v }) },
-    LockService: { getScriptLock: () => ({ waitLock() {}, tryLock() { return true; }, releaseLock() {} }) },
-    Utilities: { sleep() {}, getUuid: () => crypto.randomUUID(), formatDate: fmt,
-      DigestAlgorithm: { SHA_256: 'sha256' },
-      computeDigest: (a, s) => [...crypto.createHash('sha256').update(s, 'utf8').digest()].map(b => b > 127 ? b - 256 : b) },
-    MailApp: { sendEmail: m => mails.push(m) },
-    UrlFetchApp: { fetch: (url, o = {}) => { calls.push({ url, method: o.method || 'get', body: o.payload });
-      const res = (code, text) => ({ getResponseCode: () => code, getContentText: () => text });
-      if (url.startsWith('https://script.googleapis.com/')) {
-        if (remote.apiFail) return res(403, 'Apps Script API disabled');
-        return res(200, url.endsWith('/versions') ? JSON.stringify({ versionNumber: 7 }) : '{}');
-      }
-      const f = url.split('/server/')[1]?.split('?')[0];
-      return f in remote ? res(200, remote[f]) : res(404, ''); } },
-    ScriptApp: { getScriptId: () => 'SCRIPT1', getOAuthToken: () => 'tok',
-      getProjectTriggers: () => triggers, deleteTrigger: t => triggers.splice(triggers.indexOf(t), 1),
-      newTrigger: h => ({ timeBased: () => ({ everyMinutes: m => ({ create: () => triggers.push({ h, m, getHandlerFunction: () => h }) }) }) }) },
-    ContentService: { createTextOutput: t => ({ t, setMimeType() { return JSON.parse(t); } }), MimeType: { JSON: 1 } },
-    console
-  };
-  let code = fs.readFileSync(path.join(__dirname, '../apps-script/Code.gs'), 'utf8');
-  code = code.replace(/const ADMIN_PIN\s*=\s*'[^']*'/, `const ADMIN_PIN = '${pin}'`);
-  if (opts.migrations) code = code.replace('const MIGRATIONS = [];', 'const MIGRATIONS = ' + opts.migrations + ';');
-  vm.createContext(ctx); vm.runInContext(code + '\nthis.__f={setup,doPost,dailyOverdueDigest,autoUpdate,installUpdater};', ctx);
-  const call = (action, p = {}) => ctx.__f.doPost({ postData: { contents: JSON.stringify({ action, ...p }) } });
-  return { ctx, call, sheets, mails, cache, props, calls, remote, triggers, setup: ctx.__f.setup, digest: ctx.__f.dailyOverdueDigest,
-    update: ctx.__f.autoUpdate, install: ctx.__f.installUpdater, code };
-}
 
 /* 1) setup يرفض الرمز الافتراضي */
 { const e = makeEnv('CHANGE-ME-2026'); let threw = false; try { e.setup(); } catch { threw = true; } ok(threw, 'setup يرفض الرمز الافتراضي'); }
@@ -234,6 +160,136 @@ ok(E.mails.length === 1 && E.mails[0].body.includes(v1.record.id) && !E.mails[0]
   ok(JSON.parse(manifest).webapp.access === 'ANYONE_ANONYMOUS', 'الرابط يبقى متاحاً للجميع');
   ok(JSON.parse(manifest).oauthScopes.includes('https://www.googleapis.com/auth/script.deployments'), 'صلاحية تحديث الرابط');
   ok(/const ADMIN_PIN\s*=\s*'CHANGE-ME-2026'/.test(realCode), 'لا رمز سري حقيقي في الكود المنشور');
+}
+
+/* 14) الإصدار 2: المقاولون والبنود والمحاضر والتوقيعات والصور */
+{
+  const N = makeEnv('Strong-Pin-99'); N.setup();
+  ['Contractors','Fines','Forms','Signatures','Blobs','Settings'].forEach(n => ok(N.sheets[n], 'ورقة ' + n));
+  ok(N.sheets.Users.rows[0].includes('emp_no'), 'عمود الرقم الوظيفي');
+  const T0 = N.call('login', { username: 'admin', pin: 'Strong-Pin-99' }).token;
+  const mkU = (u, role, company, emp) => N.call('saveUser', { token: T0, record: { username: u, name: 'م. ' + u, role, company, emp_no: emp, pin: 'pin123456', active: true, email: u + '@x.com' } });
+  ok(mkU('eng1', 'engineer', '', 'E-1001').ok && mkU('eng2', 'engineer', '', 'E-1002').ok, 'مهندسان ميدانيان');
+  ok(mkU('ctr1', 'contractor', 'مقاول ألف').ok && mkU('ctr2', 'contractor', 'مقاول باء').ok && mkU('cons1', 'consultant', 'استشاري').ok, 'مقاولان واستشاري');
+  const tk = u => N.call('login', { username: u, pin: 'pin123456' }).token;
+  const tE = tk('eng1'), tE2 = tk('eng2'), tK = tk('ctr1'), tK2 = tk('ctr2'), tCo = tk('cons1');
+  ok(N.call('bootstrap', { token: tE }).user.emp_no === 'E-1001' && N.call('bootstrap', { token: tE }).user.company === 'PDC', 'المهندس برقمه الوظيفي وشركته PDC');
+
+  // المهندس: يرى ويسجّل، ولا يدير ولا يحذف
+  ok(!N.call('saveUser', { token: tE, record: { username: 'zzz', role: 'owner' } }).ok, 'المهندس لا يدير المستخدمين');
+  ok(!N.call('saveLists', { token: tE, lists: {} }).ok, 'المهندس لا يعدّل القوائم');
+  const vE = N.call('save', { token: tE, sheet: 'Violations', record: { date: '2026-11-29', party_type: 'مقاول', consultant: 'استشاري', contractor: 'مقاول ألف', office: 'الدمام', type: 'مخالفة سلامة', description: 'x' } });
+  ok(vE.ok, 'المهندس يسجّل مخالفة بسيطة');
+  ok(!N.call('delete', { token: tE, sheet: 'Violations', id: vE.record.id }).ok, 'المهندس لا يحذف');
+  ok(N.call('bootstrap', { token: tE }).Violations.length === 1, 'المهندس يرى كل السجلات');
+
+  // سجل المقاولين والبنود
+  ok(!N.call('saveRow', { token: tE, sheet: 'Contractors', record: { name: 'x' } }).ok, 'سجل المقاولين للمدير فقط');
+  ok(!N.call('saveRow', { token: T0, sheet: 'Users', record: { name: 'x' } }).ok, 'saveRow لا يكتب في Users');
+  const c1 = N.call('saveRow', { token: T0, sheet: 'Contractors', record: { name: ' مقاول  ألف ', project_no: '1000111', contract_no: '4400000001', pm: 'مدير أول', safety_rep: 'ممثل أول' } });
+  ok(c1.ok && c1.record.name === 'مقاول ألف' && /^C-/.test(c1.record.id), 'إضافة مقاول');
+  ok(!N.call('saveRow', { token: T0, sheet: 'Contractors', record: { name: 'مقاول ألف' } }).ok, 'لا تكرار للمقاول');
+  ok(N.call('saveRow', { token: T0, sheet: 'Contractors', record: { id: c1.record.id, pm: 'مدير جديد' } }).record.contract_no === '4400000001', 'تعديل مقاول يحفظ الباقي');
+  ok(N.sheets.Contractors.rows[1][2] === '1000111' && N.sheets.Contractors.rows[1][3] === '4400000001', 'الأرقام تبقى نصاً');
+  ok(!N.call('saveRow', { token: T0, sheet: 'Fines', record: { kind: 'x', text: 'y' } }).ok, 'نوع بند خاطئ');
+  ok(!N.call('saveRow', { token: T0, sheet: 'Fines', record: { kind: 'safety', text: 'y', price: 'abc' } }).ok, 'قيمة غير رقمية');
+  const seed = { contractors: [{ name: 'مقاول ألف', project_no: '9' }, { name: 'مقاول باء', project_no: '1000222', contract_no: '4400000002', pm: 'م ب', safety_rep: 'س ب' }],
+    fines: [{ kind: 'safety', code: 'S-7', text: 'العمل من دون تصريح عمل.', cat: 'A', price: '7000' }, { kind: 'safety', code: 'S-12', text: 'استخدام حواجز حماية تالفة.', cat: 'C', price: '500' },
+      { kind: 'quality', code: 'Q-3', text: 'غرامة سوء نقل أو تخزين المواد', cat: 'C', price: '5000' }],
+    appr: { mt: { t: 'مدير إدارة العمليات والصيانة', n: 'م/ فلان' }, cn: { t: 'مدير إدارة التخطيط والإنشاءات', n: 'م/ علان' } } };
+  ok(!N.call('importSeed', { token: tE, seed }).ok, 'الاستيراد للمدير فقط');
+  const im = N.call('importSeed', { token: T0, seed });
+  ok(im.ok && im.imported.contractors === 1 && im.imported.fines === 3 && im.imported.appr, 'الاستيراد يضيف الجديد فقط');
+  ok(N.call('importSeed', { token: T0, seed }).imported.fines === 0, 'إعادة الاستيراد لا تكرر');
+  const bE = N.call('bootstrap', { token: tE });
+  ok(bE.Contractors.length === 2 && bE.Fines.length === 3 && bE.settings.appr.mt.n === 'م/ فلان', 'المهندس يرى السجل والبنود والاعتماد');
+  ok(bE.companies.contractor.includes('مقاول باء'), 'المقاولون المسجلون في قوائم الاختيار');
+  const bK = N.call('bootstrap', { token: tK });
+  ok(bK.Contractors.length === 0 && bK.Fines.length === 0, 'المقاول لا يرى السجل ولا البنود');
+  ok(!N.call('saveSettings', { token: tE, settings: { appr: seed.appr } }).ok, 'الاعتماد يغيّره المدير فقط');
+  ok(!N.call('saveSettings', { token: T0, settings: { appr: { mt: { t: '' }, cn: { t: 'x' } } } }).ok, 'مسمّى الاعتماد مطلوب');
+
+  // التوقيع
+  const PNG = 'data:image/png;base64,' + 'iVBORw0KGgo'.repeat(40), JPG = 'data:image/jpeg;base64,' + '/9j/4AAQSk'.repeat(9000);
+  ok(!N.call('saveSignature', { token: tK, sig: PNG }).ok, 'التوقيع لمهندسي المالك فقط');
+  ok(!N.call('saveSignature', { token: tE, sig: 'data:text/html;base64,AAAA' }).ok, 'توقيع بصيغة غير صورة يُرفض');
+  ok(!N.call('saveSignature', { token: tE, sig: 'data:image/png;base64,' + 'A'.repeat(50000) }).ok, 'توقيع كبير يُرفض');
+  ok(N.call('saveSignature', { token: tE, sig: PNG }).ok && N.call('bootstrap', { token: tE }).me.sig === PNG, 'حفظ التوقيع وقراءته');
+  ok(N.call('saveSignature', { token: tE, sig: PNG + 'AAAA' }).ok && N.sheets.Signatures.rows.length === 2, 'تحديث التوقيع لا يكرر الصف');
+  ok(N.call('bootstrap', { token: tE2 }).me.sig === '', 'مهندس آخر لا يرى توقيع غيره');
+
+  // محضر مخالفة سلامة
+  N.mails.length = 0;
+  const items = [{ code: 'S-7', text: 'العمل من دون تصريح عمل.', cat: 'A', price: '7000' }, { code: 'S-12', text: 'استخدام حواجز حماية تالفة.', cat: 'C', price: '500' }];
+  const base = { kind: 'safety', date: '2026-11-29', time: '09:30', office: 'الدمام', contractor: 'مقاول ألف', wo_number: '4000123456', work: 'mt',
+    data: { location: 'حي الشاطئ', desc: 'عمل بدون تصريح', items, receiver: 'مستلم', receiver_id: '2000', sign_mode: 'finger', evil: '<script>' }, photos_add: [JPG], receiver_sig: PNG };
+  ok(!N.call('saveForm', { token: tK, record: base }).ok && !N.call('saveForm', { token: tCo, record: base }).ok, 'المقاول والاستشاري لا يحررون محاضر');
+  ok(!N.call('saveForm', { token: tE, record: Object.assign({}, base, { kind: 'x' }) }).ok, 'نوع محضر خاطئ');
+  ok(!N.call('saveForm', { token: tE, record: Object.assign({}, base, { data: { items: [] } }) }).ok, 'محضر بلا بنود يُرفض');
+  ok(!N.call('saveForm', { token: tE, record: Object.assign({}, base, { contractor: '' }) }).ok, 'محضر بلا مقاول يُرفض');
+  ok(!N.call('saveForm', { token: tE, record: Object.assign({}, base, { photos_add: ['data:image/svg+xml;base64,AAAA'] }) }).ok, 'صورة بصيغة غير مسموحة');
+  const f1 = N.call('saveForm', { token: tE, record: base });
+  ok(f1.ok && /^SV-26-0001$/.test(f1.record.id), 'ترقيم محضر السلامة ' + (f1.record || {}).id);
+  ok(f1.record.total === '7500' && f1.record.author === 'م. eng1' && f1.record.author_user === 'eng1' && f1.record.status === 'صادر', 'الإجمالي والمحرر والحالة');
+  ok(f1.record.data.evil === undefined && f1.record.data.photos.length === 1 && f1.record.data.rsig === 'rs_' + f1.record.id, 'تنظيف البيانات وحفظ الصورة وتوقيع المستلم');
+  ok(N.mails.length === 1 && N.mails[0].to.includes('ctr1@x.com') && /محضر مخالفة سلامة SV-26-0001/.test(N.mails[0].subject), 'بريد المحضر للمقاول');
+  ok(N.sheets.Blobs.rows.filter(r => r[0] === f1.record.data.photos[0]).length === 3, 'الصورة مقسّمة على صفوف');
+  const as = N.call('formAssets', { token: tE, id: f1.record.id });
+  ok(as.ok && as.photos[0].src === JPG && as.rsig === PNG && as.sig === PNG + 'AAAA' && as.emp_no === 'E-1001', 'الصورة والتوقيعان والرقم الوظيفي تعود كما هي');
+  ok(as.contractor.contract_no === '4400000001' && as.contractor.safety_rep === 'ممثل أول' && as.contractor.pm === 'مدير جديد' && as.appr.mt.n === 'م/ فلان', 'بيانات المقاول والاعتماد للطباعة');
+
+  // الرؤية
+  const ids = t => N.call('bootstrap', { token: t }).Forms.map(f => f.id).join();
+  ok(ids(tE2) === f1.record.id && ids(T0) === f1.record.id, 'موظفو المالك يرون المحضر');
+  ok(ids(tK) === f1.record.id && ids(tK2) === '' && ids(tCo) === '', 'المقاول يرى محضره فقط، وغيره لا يراه');
+  ok(N.call('formAssets', { token: tK, id: f1.record.id }).ok && !N.call('formAssets', { token: tK2, id: f1.record.id }).ok, 'ملحقات المحضر لصاحبه فقط');
+
+  // التعديل والصور
+  ok(!N.call('saveForm', { token: tE2, record: Object.assign({}, base, { id: f1.record.id }) }).ok, 'مهندس آخر لا يعدّل محضر غيره');
+  ok(!N.call('saveForm', { token: tE, record: Object.assign({}, base, { id: f1.record.id, kind: 'quality' }) }).ok, 'نوع المحضر لا يتغير');
+  const e1 = N.call('saveForm', { token: tE, record: { id: f1.record.id, kind: 'safety', date: '2026-11-29', contractor: 'مقاول ألف', work: 'mt', status: 'مسلّم للمقاول',
+    data: { items: [items[0]], sign_mode: 'paper' }, photos_add: [JPG], photos_del: [f1.record.data.photos[0]] } });
+  ok(e1.ok && e1.record.total === '7000' && e1.record.status === 'مسلّم للمقاول' && e1.record.author_user === 'eng1' && e1.record.created_at === f1.record.created_at, 'تعديل المحضر يحفظ المحرر');
+  ok(e1.record.data.photos.length === 1 && e1.record.data.photos[0] !== f1.record.data.photos[0] && !e1.record.data.rsig, 'حذف صورة وإضافة أخرى وإزالة توقيع المستلم');
+  ok(N.sheets.Blobs.rows.filter(r => String(r[0]).indexOf('rs_') === 0 || r[0] === f1.record.data.photos[0]).length === 0, 'الصور المحذوفة تُمسح من المخزن');
+  ok(N.sheets.Forms.rows.length === 2, 'التعديل لا يضيف صفاً');
+  ok(!N.call('saveForm', { token: tE, record: Object.assign({}, base, { id: f1.record.id, photos_add: [JPG, JPG, JPG, JPG], receiver_sig: '' }) }).ok, 'حد الصور 4');
+  ok(N.call('saveForm', { token: T0, record: { id: f1.record.id, kind: 'safety', date: '2026-11-30', contractor: 'مقاول ألف', data: { items } } }).record.author_user === 'eng1', 'المدير يعدّل والمحرر يبقى');
+
+  // محضر جودة ومحضر اجتماع
+  const q1 = N.call('saveForm', { token: tE2, record: { kind: 'quality', date: '2026-11-29', contractor: 'مقاول باء', work: 'cn', data: { items: [{ code: 'Q-3', text: 'غرامة سوء نقل أو تخزين المواد', cat: 'C', price: '5000' }], desc: 'مواد مكشوفة' } } });
+  ok(q1.ok && /^QV-26-0001$/.test(q1.record.id) && q1.record.total === '5000', 'محضر الجودة بترقيم مستقل');
+  ok(!N.call('saveForm', { token: tE, record: { kind: 'meeting', date: '2026-11-29', contractor: 'مقاول باء', data: {} } }).ok, 'محضر اجتماع بلا محاور يُرفض');
+  const m1 = N.call('saveForm', { token: tE, record: { kind: 'meeting', date: '2026-11-29', contractor: 'مقاول باء', data: { place: 'مكتب الدمام', topics: 'تأخر التنفيذ', justify: 'نقص مواد', contractor_rep: 'ممثل' } } });
+  ok(m1.ok && /^MM-26-0001$/.test(m1.record.id) && m1.record.total === '', 'محضر الاجتماع');
+  ok(ids(tK2).split(',').length === 2 && ids(tK) === f1.record.id, 'كل مقاول يرى محاضره');
+
+  // الحذف
+  ok(!N.call('deleteForm', { token: tE, id: q1.record.id }).ok, 'حذف المحضر للمدير فقط');
+  ok(N.call('deleteForm', { token: T0, id: f1.record.id }).ok && N.sheets.Blobs.rows.length === 1, 'حذف المحضر يمسح صوره');
+  ok(N.sheets.Log.rows.some(r => r[2] === 'delete' && r[3] === 'Forms' && r[4] === f1.record.id), 'حذف المحضر مسجّل');
+  ok(!N.call('deleteRow', { token: tE, sheet: 'Fines', id: 'F-26-0001' }).ok && N.call('deleteRow', { token: T0, sheet: 'Fines', id: N.call('bootstrap', { token: T0 }).Fines[0].id }).ok, 'حذف بند للمدير فقط');
+
+  // الشعار
+  ok(N.call('saveSettings', { token: T0, settings: { logo_r: PNG } }).ok && N.call('formAssets', { token: tE, id: q1.record.id }).logos.r === PNG, 'حفظ الشعار وظهوره في الطباعة');
+  ok(N.call('saveSettings', { token: T0, settings: { logo_r: '' } }).ok && N.call('formAssets', { token: tE, id: q1.record.id }).logos.r === '', 'حذف الشعار');
+}
+
+/* 15) الترقية: جدول قديم بلا الأوراق والأعمدة الجديدة يُرقّى تلقائياً دون مسّ بياناته */
+{
+  const O = makeEnv('Strong-Pin-99'); O.setup();
+  ['Contractors','Fines','Forms','Signatures','Blobs','Settings'].forEach(n => delete O.sheets[n]);
+  O.sheets.Users.rows = O.sheets.Users.rows.map(r => r.slice(0, 7));
+  O.sheets.Lists.rows = O.sheets.Lists.rows.filter(r => r[0] !== 'form_status');
+  delete O.props.schema_v;
+  const before = JSON.stringify(O.sheets.Users.rows[1]);
+  const t = O.call('login', { username: 'admin', pin: 'Strong-Pin-99' });
+  ok(t.ok, 'الدخول يعمل على جدول قديم');
+  ok(O.sheets.Forms && O.sheets.Blobs && O.sheets.Users.rows[0][7] === 'emp_no', 'الأوراق والعمود الجديد أُضيفت');
+  ok(JSON.stringify(O.sheets.Users.rows[1].slice(0, 7)) === before && O.props.schema_v === '2', 'بيانات المستخدمين لم تُمس');
+  const b = O.call('bootstrap', { token: t.token });
+  ok(b.ok && b.lists.form_status.length === 4 && b.lists.office.length === 3 && Array.isArray(b.Forms), 'القوائم الجديدة أُضيفت والقديمة بقيت');
+  ok(O.call('saveUser', { token: t.token, record: { username: 'eng9', name: 'م', role: 'engineer', emp_no: '77', pin: 'pin123456' } }).ok && O.sheets.Users.rows[2][7] === '77', 'إضافة مهندس بعد الترقية');
 }
 
 console.log(`\nالخادم: ${pass} نجح، ${fail} فشل`);

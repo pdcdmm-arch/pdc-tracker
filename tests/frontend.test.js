@@ -21,11 +21,13 @@ for (const [name, src] of Object.entries(blocks)) {
   ok(keys.length > 5, name + ': حقول');
   keys.forEach(k => ok(ctx.SHEETS[name].includes(k), `${name}.${k} موجود في أعمدة الخادم`));
 }
-['login', 'loginForm', 'app', 'tabs', 'view', 'dlg', 'dlgForm', 'toast', 'whoName', 'btnPin', 'btnLogout', 'loginErr']
+['login', 'loginForm', 'app', 'tabs', 'view', 'dlg', 'dlgForm', 'toast', 'whoName', 'btnPin', 'btnLogout', 'loginErr',
+ 'btnMenu', 'drawer', 'dnav', 'bnav', 'scrim', 'btnSig', 'dlg2', 'dlg2Body', 'prtv', 'prt', 'prtPrint', 'prtClose', 'whoRole']
   .forEach(id => ok(html.includes(`id="${id}"`), 'عنصر #' + id));
 ok(html.indexOf('config.js') < html.indexOf('app.js'), 'config.js يُحمَّل قبل app.js');
 ok(/dir="rtl"/.test(html) && /lang="ar"/.test(html), 'الصفحة عربية من اليمين');
-['bootstrap', 'save', 'delete', 'respond', 'saveUser', 'saveLists', 'changePin', 'logout', 'login']
+['bootstrap', 'save', 'delete', 'respond', 'saveUser', 'saveLists', 'changePin', 'logout', 'login',
+ 'saveRow', 'deleteRow', 'saveForm', 'deleteForm', 'formAssets', 'saveSignature', 'saveSettings', 'importSeed']
   .forEach(a => ok(app.includes(`'${a}'`) && gs.includes(`'${a}'`), 'الإجراء ' + a + ' في الطرفين'));
 ok(/esc\(/.test(app) && !/innerHTML\s*=\s*[^`'"]*\+\s*(?:r|x|v)\./.test(app), 'تهريب القيم قبل العرض');
 
@@ -50,6 +52,37 @@ const sw = rd('docs/sw.js');
 try { new vm.Script(sw); ok(true); } catch (e) { ok(false, 'sw.js: ' + e.message); }
 ok(/addEventListener\('fetch'/.test(sw) && /origin !== self\.location\.origin\) return/.test(sw), 'عامل الخدمة لا يخزّن طلبات الخادم');
 try { JSON.parse(rd('apps-script/appsscript.json')); ok(true); } catch (e) { ok(false, 'appsscript.json: ' + e.message); }
+
+/* الإصدار 2: الجوال أولاً، المحاضر، وخصوصية المستودع */
+const css = rd('docs/style.css');
+ok(/@media \(min-width:900px\)/.test(css) && !/@media \(max-width/.test(css), 'التصميم للجوال أولاً');
+ok(/\.bnav\{/.test(css) && /\.drawer\{/.test(css) && /\.fab\{/.test(css) && /@media print/.test(css) && /size:A4/.test(css), 'شريط سفلي وقائمة جانبية وزر عائم وطباعة A4');
+ok(/viewport-fit=cover/.test(html), 'الصفحة تراعي حواف الجوال');
+ok(/font-size:16px/.test(css), 'حقول الإدخال 16px فلا يكبّر الجوال الصفحة');
+ok(/inputmode=/.test(app) && /capture|accept="image\/\*"/.test(app), 'لوحة أرقام وكاميرا');
+ok(!/[^.\w]confirm\(|[^.\w]alert\(/.test(app), 'لا نوافذ متصفح منبثقة');
+for (const [name] of Object.entries(blocks)) ok(new RegExp(name + ': x =>').test(app), 'بطاقة جوال لقسم ' + name);
+{ const fx = {}; vm.createContext(fx);
+  vm.runInContext(gs.match(/const FORM_TEXT = \{[\s\S]*?\};/)[0].replace('const FORM_TEXT', 'this.FORM_TEXT'), fx);
+  const ed = app.split('function editForm')[1].split('function pickItems')[0];
+  const keys = [...ed.matchAll(/txt\('(\w+)'/g)].map(m => m[1]);
+  ok(keys.length >= 12, 'حقول المحضر');
+  keys.forEach(k => ok(fx.FORM_TEXT[k], 'حقل المحضر ' + k + ' يقبله الخادم'));
+  [...app.split('const CT_FIELDS')[1].split('];')[0].matchAll(/\{ k:'(\w+)'/g)].forEach(m => ok(ctx.SHEETS.Contractors.includes(m[1]), 'حقل المقاول ' + m[1]));
+  [...app.split('const fineFields')[1].split('];')[0].matchAll(/\{ k:'(\w+)'/g)].forEach(m => ok(ctx.SHEETS.Fines.includes(m[1]), 'حقل البند ' + m[1]));
+  [...app.split('DEF.Forms =')[1].split('filters:')[0].matchAll(/\['(\w+)','/g)].map(m => m[1]).filter(k => !['kind_t', 'summary'].includes(k))
+    .forEach(k => ok(ctx.SHEETS.Forms.includes(k), 'عمود المحضر ' + k));
+}
+['safety', 'quality', 'meeting'].forEach(k => ok(new RegExp(k + ": '").test(app) && new RegExp(k + ": '").test(gs), 'نوع المحضر ' + k + ' في الطرفين'));
+ok(/نموذج محضر مخالفة سلامة/.test(app) && /Violation Report Number/.test(app) && /محضر إجتماع/.test(app) && /نموذج رصد مخالفة/.test(app), 'قوالب المحاضر الأربعة');
+/* المستودع عام: لا بيانات حقيقية فيه (المقاولون والبنود والأسماء تُستورد إلى جدول المالك) */
+const mani = JSON.parse(rd('apps-script/appsscript.json'));
+ok(mani.oauthScopes.length === 6 && !mani.oauthScopes.some(s => /drive/.test(s)), 'لا صلاحيات Google جديدة');
+const pub = [app, gs, html, css, rd('README.md')].join('\n');
+ok(!/18-2-1|19-2[أ-ي]|ثالثا-\d/.test(pub), 'لا بنود عقد في المستودع');
+ok(!/\b44\d{8}\b|\b05\d{8}\b/.test(pub), 'لا أرقام عقود أو جوالات في المستودع');
+ok(!fs.existsSync(path.join(__dirname, '..', 'pdc-seed.json')) && !fs.existsSync(path.join(__dirname, '..', 'docs', 'pdc-seed.json')), 'ملف البيانات ليس في المستودع');
+ok(/pdc-shell-v2/.test(sw), 'عامل الخدمة بإصدار جديد');
 
 console.log(`\nالواجهة: ${pass} نجح، ${fail} فشل`);
 process.exit(fail ? 1 : 0);

@@ -2,7 +2,7 @@
 <html lang="ar" dir="rtl">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>متابعة المخالفات والإسنادات</title>
   <meta name="theme-color" content="#0b5c9e">
   <link rel="manifest" href="manifest.webmanifest">
@@ -20,9 +20,9 @@
     <form id="loginForm" class="card login-card">
       <h1>نظام متابعة الاستشاريين والمقاولين</h1>
       <p class="muted">العقد الموحد للإشراف على خدمات شبكات الطاقة – الدمام</p>
-      <label>اسم المستخدم<input name="username" autocomplete="username" required></label>
+      <label>اسم المستخدم<input name="username" autocomplete="username" autocapitalize="none" required></label>
       <label>الرمز السري<input name="pin" type="password" autocomplete="current-password" required></label>
-      <button class="btn primary" type="submit">دخول</button>
+      <button class="btn primary block" type="submit">دخول</button>
       <p id="loginErr" class="err"></p>
     </form>
   </section>
@@ -30,17 +30,42 @@
   <!-- التطبيق -->
   <div id="app" class="hidden">
     <header class="top">
-      <div class="brand">متابعة المخالفات والإسنادات</div>
-      <nav id="tabs" class="tabs"></nav>
-      <div class="who"><span id="whoName"></span>
-        <button class="btn ghost sm" id="btnPin">تغيير الرمز</button>
-        <button class="btn ghost sm" id="btnLogout">خروج</button></div>
+      <button class="icon-btn" id="btnMenu" type="button" aria-label="القائمة" aria-controls="drawer"></button>
+      <div class="brand" id="brand">متابعة المخالفات والإسنادات</div>
+      <nav id="tabs" class="tabs" aria-label="الأقسام"></nav>
     </header>
     <main id="view" class="view"></main>
+    <nav id="bnav" class="bnav" aria-label="التنقل السريع"></nav>
   </div>
 
-  <!-- نافذة النماذج -->
+  <!-- القائمة الجانبية -->
+  <div id="scrim" class="scrim"></div>
+  <aside id="drawer" class="drawer" aria-hidden="true">
+    <div class="drawer-head">
+      <div id="whoName" class="who-name"></div>
+      <div id="whoRole" class="who-role"></div>
+    </div>
+    <nav id="dnav" class="dnav" aria-label="القائمة الرئيسية"></nav>
+    <div class="drawer-foot">
+      <button class="dbtn" id="btnSig" type="button">توقيعي</button>
+      <button class="dbtn" id="btnPin" type="button">تغيير الرمز</button>
+      <button class="dbtn danger" id="btnLogout" type="button">خروج</button>
+    </div>
+  </aside>
+
+  <!-- نافذة النماذج، ونافذة ثانية فوقها للقوائم والتوقيع -->
   <dialog id="dlg"><form method="dialog" id="dlgForm" class="dlg"></form></dialog>
+  <dialog id="dlg2" class="sheet"><div id="dlg2Body" class="dlg"></div></dialog>
+
+  <!-- عرض المحضر للطباعة -->
+  <div id="prtv" class="prtv hidden">
+    <div class="prt-bar">
+      <button class="btn primary" id="prtPrint" type="button">طباعة / حفظ PDF</button>
+      <button class="btn" id="prtClose" type="button">إغلاق</button>
+    </div>
+    <div id="prt"></div>
+  </div>
+
   <div id="toast" class="toast"></div>
 
   <script src="config.js"></script>

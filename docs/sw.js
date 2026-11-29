@@ -2,7 +2,7 @@
  * البيانات لا تُخزَّن هنا أبداً: طلبات الخادم (Google) تمر مباشرة دائماً.
  * الواجهة تُجلب من الشبكة أولاً، فيصل أي تحديث منشور فوراً، والنسخة المخزنة احتياط عند انقطاع الشبكة.
  */
-const CACHE = 'pdc-shell-v1';
+const CACHE = 'pdc-shell-v2';
 const SHELL = ['./', 'index.html', 'app.js', 'style.css', 'config.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png'];
 
 self.addEventListener('install', e => {
