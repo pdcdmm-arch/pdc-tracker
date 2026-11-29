@@ -35,6 +35,9 @@ ok(/UPDATE_BASE = 'https:\/\/pdcdmm-arch\.github\.io\/pdc-tracker\/server\/'/.te
 const wf = rd('.github/workflows/deploy.yml');
 ok(/needs: test/.test(wf), 'النشر مشروط بنجاح الاختبارات');
 ok(/_site\/server\/version\.json/.test(wf) && /appsscript\.json _site\/server/.test(wf), 'النشر يتضمن نسخة الخادم');
+const priv = rd('docs/privacy.html');
+ok(/dir="rtl"/.test(priv) && /سياسة الخصوصية/.test(priv), 'صفحة سياسة الخصوصية موجودة');
+ok(/id: retry/.test(wf) && /steps\.deployment\.outcome == 'failure'/.test(wf), 'إعادة محاولة النشر عند الخطأ المؤقت');
 try { JSON.parse(rd('apps-script/appsscript.json')); ok(true); } catch (e) { ok(false, 'appsscript.json: ' + e.message); }
 
 console.log(`\nالواجهة: ${pass} نجح، ${fail} فشل`);
