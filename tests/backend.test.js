@@ -4,7 +4,7 @@ const fs = require('fs'), path = require('path'), vm = require('vm'), crypto = r
 let pass = 0, fail = 0;
 const ok = (c, m) => { if (c) pass++; else { fail++; console.log('✗ ' + m); } };
 
-function makeEnv(pin) {
+function makeEnv(pin, opts = {}) {
   // محاكاة: الخلية التي ليست نصاً عادياً تحوّل التاريخ/الوقت كما يفعل Google Sheets
   const sheets = {};
   const mkSheet = name => {
@@ -43,7 +43,7 @@ function makeEnv(pin) {
   }
   const ss = { getSheetByName: n => sheets[n] || null, insertSheet: n => (sheets[n] = mkSheet(n)),
     getSheets: () => Object.values(sheets), deleteSheet: s => delete sheets[s.name], setSpreadsheetTimeZone() {} };
-  const cache = {}; const props = {}; const mails = [];
+  const cache = {}; const props = {}; const mails = []; const calls = []; const remote = {}; const triggers = [];
   const fmt = (d, tz, p) => { const x = new Date(d.getTime() + 3 * 3600e3).toISOString();
     return p.replace('yyyy', x.slice(0,4)).replace('yy', x.slice(2,4)).replace('MM', x.slice(5,7)).replace('dd', x.slice(8,10))
             .replace('HH', x.slice(11,13)).replace('mm', x.slice(14,16)); };
@@ -51,19 +51,32 @@ function makeEnv(pin) {
     SpreadsheetApp: { getActive: () => ss },
     CacheService: { getScriptCache: () => ({ get: k => cache[k] ?? null, put: (k, v) => cache[k] = v, remove: k => delete cache[k] }) },
     PropertiesService: { getScriptProperties: () => ({ getProperty: k => props[k] ?? null, setProperty: (k, v) => props[k] = v }) },
-    LockService: { getScriptLock: () => ({ waitLock() {}, releaseLock() {} }) },
+    LockService: { getScriptLock: () => ({ waitLock() {}, tryLock() { return true; }, releaseLock() {} }) },
     Utilities: { sleep() {}, getUuid: () => crypto.randomUUID(), formatDate: fmt,
       DigestAlgorithm: { SHA_256: 'sha256' },
       computeDigest: (a, s) => [...crypto.createHash('sha256').update(s, 'utf8').digest()].map(b => b > 127 ? b - 256 : b) },
     MailApp: { sendEmail: m => mails.push(m) },
+    UrlFetchApp: { fetch: (url, o = {}) => { calls.push({ url, method: o.method || 'get', body: o.payload });
+      const res = (code, text) => ({ getResponseCode: () => code, getContentText: () => text });
+      if (url.startsWith('https://script.googleapis.com/')) {
+        if (remote.apiFail) return res(403, 'Apps Script API disabled');
+        return res(200, url.endsWith('/versions') ? JSON.stringify({ versionNumber: 7 }) : '{}');
+      }
+      const f = url.split('/server/')[1]?.split('?')[0];
+      return f in remote ? res(200, remote[f]) : res(404, ''); } },
+    ScriptApp: { getScriptId: () => 'SCRIPT1', getOAuthToken: () => 'tok',
+      getProjectTriggers: () => triggers, deleteTrigger: t => triggers.splice(triggers.indexOf(t), 1),
+      newTrigger: h => ({ timeBased: () => ({ everyMinutes: m => ({ create: () => triggers.push({ h, m, getHandlerFunction: () => h }) }) }) }) },
     ContentService: { createTextOutput: t => ({ t, setMimeType() { return JSON.parse(t); } }), MimeType: { JSON: 1 } },
     console
   };
   let code = fs.readFileSync(path.join(__dirname, '../apps-script/Code.gs'), 'utf8');
   code = code.replace(/const ADMIN_PIN\s*=\s*'[^']*'/, `const ADMIN_PIN = '${pin}'`);
-  vm.createContext(ctx); vm.runInContext(code + '\nthis.__f={setup,doPost,dailyOverdueDigest};', ctx);
+  if (opts.migrations) code = code.replace('const MIGRATIONS = [];', 'const MIGRATIONS = ' + opts.migrations + ';');
+  vm.createContext(ctx); vm.runInContext(code + '\nthis.__f={setup,doPost,dailyOverdueDigest,autoUpdate,installUpdater};', ctx);
   const call = (action, p = {}) => ctx.__f.doPost({ postData: { contents: JSON.stringify({ action, ...p }) } });
-  return { ctx, call, sheets, mails, cache, setup: ctx.__f.setup, digest: ctx.__f.dailyOverdueDigest };
+  return { ctx, call, sheets, mails, cache, props, calls, remote, triggers, setup: ctx.__f.setup, digest: ctx.__f.dailyOverdueDigest,
+    update: ctx.__f.autoUpdate, install: ctx.__f.installUpdater, code };
 }
 
 /* 1) setup يرفض الرمز الافتراضي */
@@ -171,6 +184,57 @@ E.call('saveUser', { token: T, record: { username: 'admin', name: 'مدير', ro
 E.call('save', { token: T, sheet: 'Violations', record: { id: v1.record.id, status: 'مفتوحة' } });
 E.digest();
 ok(E.mails.length === 1 && E.mails[0].body.includes(v1.record.id) && !E.mails[0].body.includes(v2.record.id), 'ملخص المتأخرات');
+
+/* 13) التحديث الذاتي من النسخة المختبرة */
+{
+  const U = makeEnv('Strong-Pin-99'); U.setup();
+  const realCode = fs.readFileSync(path.join(__dirname, '../apps-script/Code.gs'), 'utf8');
+  const manifest = fs.readFileSync(path.join(__dirname, '../apps-script/appsscript.json'), 'utf8');
+  U.call('saveUser', { token: U.call('login', { username: 'admin', pin: 'Strong-Pin-99' }).token,
+    record: { username: 'admin', name: 'مدير', role: 'owner', company: 'PDC', email: 'o@x.com', active: true } });
+  let threw = ''; try { U.update(); } catch (e) { threw = e.message; }
+  ok(/تعذّر جلب version.json/.test(threw), 'بدون نسخة منشورة لا يحدث شيء');
+  ok(!U.calls.some(c => c.url.includes('googleapis')), 'لا استدعاء لواجهة Google عند الفشل');
+  ok(U.sheets.Log.rows.some(r => r[2] === 'auto_update_error'), 'الخطأ مسجّل في Log');
+
+  Object.assign(U.remote, { 'version.json': JSON.stringify({ sha: 'abc1234def', run: 5, message: 'إصلاح' }),
+    'Code.gs': 'function x(){}', 'appsscript.json': manifest });
+  threw = ''; try { U.update(); } catch (e) { threw = e.message; }
+  ok(/ناقص/.test(threw), 'ملف خادم ناقص يُرفض');
+  ok(!U.calls.some(c => c.url.includes('googleapis')), 'الملف الناقص لا يُنشر');
+
+  U.remote['Code.gs'] = realCode; U.calls.length = 0; U.mails.length = 0;
+  const r = U.install();
+  ok(/تم التحديث/.test(r), 'التحديث ينجح: ' + r);
+  const api = U.calls.filter(c => c.url.includes('googleapis'));
+  ok(api.length === 3, 'ثلاث خطوات: المحتوى ثم الإصدار ثم الرابط');
+  ok(api[0].method === 'put' && api[0].url.endsWith('/projects/SCRIPT1/content'), 'استبدال الكود');
+  const files = JSON.parse(api[0].body).files;
+  ok(files.length === 2 && files[0].source === realCode && files[1].name === 'appsscript', 'الملفان كما نُشرا');
+  ok(api[1].method === 'post' && api[1].url.endsWith('/versions'), 'إنشاء إصدار');
+  ok(api[2].method === 'put' && api[2].url.includes('/deployments/AKfycbwU7SQmd0M9WPVl1NL'), 'تحديث الرابط نفسه');
+  ok(JSON.parse(api[2].body).deploymentConfig.versionNumber === 7, 'الرابط يشير للإصدار الجديد');
+  ok(U.props.deployed_sha === 'abc1234def', 'حفظ رقم النسخة');
+  ok(U.mails.length === 1 && /تم تحديث الخادم/.test(U.mails[0].subject), 'إبلاغ المالك بالبريد');
+  ok(U.triggers.length === 1 && U.triggers[0].m === 10, 'مشغّل كل 10 دقائق');
+  U.install(); ok(U.triggers.length === 1, 'لا تكرار للمشغّل');
+
+  U.calls.length = 0;
+  ok(/محدّث/.test(U.update()) && !U.calls.some(c => c.url.includes('googleapis')), 'لا إعادة نشر لنفس النسخة');
+
+  U.remote['version.json'] = JSON.stringify({ sha: 'zzz9999', run: 6 }); U.remote.apiFail = true;
+  threw = ''; try { U.update(); } catch (e) { threw = e.message; }
+  ok(/403/.test(threw) && U.props.deployed_sha === 'abc1234def', 'فشل واجهة Google لا يغيّر رقم النسخة');
+
+  const M = makeEnv('Strong-Pin-99', { migrations: "[{ id: 1, desc: 'تجربة', run: () => { this.__m = (this.__m || 0) + 1; } }]" });
+  M.setup(); M.remote['version.json'] = JSON.stringify({ sha: 's1' }); M.props.deployed_sha = 's1';
+  M.update(); M.update(); M.update();
+  ok(M.ctx.__m === 1 && M.props.migration_done === '1', 'تحديث البيانات يُنفَّذ مرة واحدة فقط');
+
+  ok(JSON.parse(manifest).webapp.access === 'ANYONE_ANONYMOUS', 'الرابط يبقى متاحاً للجميع');
+  ok(JSON.parse(manifest).oauthScopes.includes('https://www.googleapis.com/auth/script.deployments'), 'صلاحية تحديث الرابط');
+  ok(/const ADMIN_PIN\s*=\s*'CHANGE-ME-2026'/.test(realCode), 'لا رمز سري حقيقي في الكود المنشور');
+}
 
 console.log(`\nالخادم: ${pass} نجح، ${fail} فشل`);
 process.exit(fail ? 1 : 0);
