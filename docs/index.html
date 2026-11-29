@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>متابعة المخالفات والإسنادات</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Tajawal:wght@400;500;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <!-- شاشة الدخول -->
+  <section id="login" class="login hidden">
+    <form id="loginForm" class="card login-card">
+      <h1>نظام متابعة الاستشاريين والمقاولين</h1>
+      <p class="muted">العقد الموحد للإشراف على خدمات شبكات الطاقة – الدمام</p>
+      <label>اسم المستخدم<input name="username" autocomplete="username" required></label>
+      <label>الرمز السري<input name="pin" type="password" autocomplete="current-password" required></label>
+      <button class="btn primary" type="submit">دخول</button>
+      <p id="loginErr" class="err"></p>
+    </form>
+  </section>
+
+  <!-- التطبيق -->
+  <div id="app" class="hidden">
+    <header class="top">
+      <div class="brand">متابعة المخالفات والإسنادات</div>
+      <nav id="tabs" class="tabs"></nav>
+      <div class="who"><span id="whoName"></span>
+        <button class="btn ghost sm" id="btnPin">تغيير الرمز</button>
+        <button class="btn ghost sm" id="btnLogout">خروج</button></div>
+    </header>
+    <main id="view" class="view"></main>
+  </div>
+
+  <!-- نافذة النماذج -->
+  <dialog id="dlg"><form method="dialog" id="dlgForm" class="dlg"></form></dialog>
+  <div id="toast" class="toast"></div>
+
+  <script src="config.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
