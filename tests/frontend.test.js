@@ -29,5 +29,13 @@ ok(/dir="rtl"/.test(html) && /lang="ar"/.test(html), 'الصفحة عربية م
   .forEach(a => ok(app.includes(`'${a}'`) && gs.includes(`'${a}'`), 'الإجراء ' + a + ' في الطرفين'));
 ok(/esc\(/.test(app) && !/innerHTML\s*=\s*[^`'"]*\+\s*(?:r|x|v)\./.test(app), 'تهريب القيم قبل العرض');
 
+const dep = (gs.match(/WEBAPP_DEPLOYMENT_ID = '([\w-]+)'/) || [])[1];
+ok(dep && cfg.includes('/macros/s/' + dep + '/exec'), 'رابط الواجهة هو نفسه الرابط الذي يحدّثه الخادم');
+ok(/UPDATE_BASE = 'https:\/\/pdcdmm-arch\.github\.io\/pdc-tracker\/server\/'/.test(gs), 'الخادم يقرأ من النسخة المنشورة بعد الاختبار');
+const wf = rd('.github/workflows/deploy.yml');
+ok(/needs: test/.test(wf), 'النشر مشروط بنجاح الاختبارات');
+ok(/_site\/server\/version\.json/.test(wf) && /appsscript\.json _site\/server/.test(wf), 'النشر يتضمن نسخة الخادم');
+try { JSON.parse(rd('apps-script/appsscript.json')); ok(true); } catch (e) { ok(false, 'appsscript.json: ' + e.message); }
+
 console.log(`\nالواجهة: ${pass} نجح، ${fail} فشل`);
 process.exit(fail ? 1 : 0);
