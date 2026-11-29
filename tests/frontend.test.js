@@ -38,6 +38,17 @@ ok(/_site\/server\/version\.json/.test(wf) && /appsscript\.json _site\/server/.t
 const priv = rd('docs/privacy.html');
 ok(/dir="rtl"/.test(priv) && /سياسة الخصوصية/.test(priv), 'صفحة سياسة الخصوصية موجودة');
 ok(/id: retry/.test(wf) && /steps\.deployment\.outcome == 'failure'/.test(wf), 'إعادة محاولة النشر عند الخطأ المؤقت');
+/* قابلية التثبيت على الجوال */
+let man = {}; try { man = JSON.parse(rd('docs/manifest.webmanifest')); ok(true); } catch (e) { ok(false, 'manifest: ' + e.message); }
+ok(man.display === 'standalone' && man.start_url && man.name && man.short_name, 'بيانات التثبيت مكتملة');
+ok(man.lang === 'ar' && man.dir === 'rtl', 'التطبيق المثبت عربي');
+const pngSize = f => { const b = fs.readFileSync(path.join(__dirname, '..', 'docs', f)); return b.readUInt32BE(16) + 'x' + b.readUInt32BE(20); };
+(man.icons || []).forEach(i => ok(fs.existsSync(path.join(__dirname, '..', 'docs', i.src)) && pngSize(i.src) === i.sizes, 'أيقونة ' + i.src + ' ' + i.sizes));
+ok((man.icons || []).some(i => i.sizes === '192x192') && (man.icons || []).some(i => i.sizes === '512x512'), 'أيقونات 192 و512');
+ok(/rel="manifest"/.test(html) && /serviceWorker\.register\('sw\.js'\)/.test(html), 'الصفحة تربط بيانات التثبيت وعامل الخدمة');
+const sw = rd('docs/sw.js');
+try { new vm.Script(sw); ok(true); } catch (e) { ok(false, 'sw.js: ' + e.message); }
+ok(/addEventListener\('fetch'/.test(sw) && /origin !== self\.location\.origin\) return/.test(sw), 'عامل الخدمة لا يخزّن طلبات الخادم');
 try { JSON.parse(rd('apps-script/appsscript.json')); ok(true); } catch (e) { ok(false, 'appsscript.json: ' + e.message); }
 
 console.log(`\nالواجهة: ${pass} نجح، ${fail} فشل`);
